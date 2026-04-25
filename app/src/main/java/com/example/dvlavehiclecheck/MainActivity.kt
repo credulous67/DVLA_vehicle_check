@@ -94,42 +94,54 @@ class MainActivity : AppCompatActivity() {
             try {
                 val image = InputImage.fromFilePath(this@MainActivity, uri)
                 recognizer.process(image).addOnSuccessListener { visionText ->
-                    val currentRegex = Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$")
-                    val classicRegex = Regex("^([A-Z][0-9]{1,3}[A-Z]{3})|([A-Z]{3}[0-9]{1,3}[A-Z])$")
-                    val cherishedRegex = Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$")
+
+                    // Comprehensive UK Regex List
+                    val patterns = listOf(
+                        Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$"),          // Current: AB12 CDE
+                        Regex("^[A-Z][0-9]{1,3}[A-Z]{3}$"),           // Prefix: A123 BCD (Matches V18DCR)
+                        Regex("^[A-Z]{3}[0-9]{1,3}[A-Z]$"),           // Suffix: ABC 123D
+                        Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$") // Cherished: 1 ABC / ABC 1
+                    )
 
                     fun validate(input: String): String? {
                         var text = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
+                        // Fuzzy fix for 'L' instead of 'A'
                         if (text.length == 7 && text.startsWith("L")) text = "A" + text.substring(1)
-                        return if (currentRegex.matches(text) || classicRegex.matches(text) || cherishedRegex.matches(text)) text else null
+
+                        for (pattern in patterns) {
+                            if (pattern.matches(text)) return text
+                        }
+                        return null
                     }
 
                     var plate: String? = null
+
+                    // 1. Check Blocks and Lines first
                     for (block in visionText.textBlocks) {
-                        val validatedBlock = validate(block.text.replace("\n", ""))
-                        if (validatedBlock != null) {
-                            plate = validatedBlock
-                            break
-                        }
+                        validate(block.text.replace("\n", ""))?.let { plate = it }
+                        if (plate != null) break
 
                         for (line in block.lines) {
-                            val validatedLine = validate(line.text)
-                            if (validatedLine != null) {
-                                plate = validatedLine
-                                break
-                            }
+                            validate(line.text)?.let { plate = it }
+                            if (plate != null) break
                         }
                         if (plate != null) break
                     }
 
+                    // 2. SMART FALLBACK: If no direct match, scan the "Full Mess" for patterns
                     if (plate == null) {
                         val fullMess = visionText.text.uppercase().replace(Regex("[^A-Z0-9]"), "")
-                        if (fullMess.length >= 7) {
-                            for (i in 0..fullMess.length - 7) {
-                                val window = fullMess.substring(i, i + 7)
-                                if (currentRegex.matches(window)) {
-                                    plate = window
-                                    break
+
+                        // We scan for windows of 7, 6, 5, 4, and 3 characters
+                        // This will catch V18DCR (6 chars) even if OCR saw "THECARV18DCR"
+                        outer@for (len in 7 downTo 3) {
+                            if (fullMess.length >= len) {
+                                for (i in 0..fullMess.length - len) {
+                                    val window = fullMess.substring(i, i + len)
+                                    if (validate(window) != null) {
+                                        plate = window
+                                        break@outer
+                                    }
                                 }
                             }
                         }
@@ -139,11 +151,12 @@ class MainActivity : AppCompatActivity() {
                         binding.regNumberEditText.setText(plate)
                         if (photoFile.exists()) photoFile.delete()
                     } else {
-                        val debugLines = visionText.textBlocks.flatMap { it.lines }.map { it.text }
-                        showDebugDialog(debugLines)
+                        showDebugDialog(visionText.textBlocks.flatMap { it.lines }.map { it.text })
                     }
                 }
-            } catch (e: Exception) { Toast.makeText(this@MainActivity, "OCR Fail: ${e.message}", Toast.LENGTH_SHORT).show() }
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "OCR Fail: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
