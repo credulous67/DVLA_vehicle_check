@@ -4,3 +4,5 @@ Once you get your API key you will need to add it via settings.
 
 Then you enter a vehicle registration and it will return vehicles RoadTax and MOT status, 
 settings also allows you to add links for reporting untaxed and unMOT'd vehicles
+
+It has now been modified to extract reg number from an image
