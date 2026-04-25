@@ -17,24 +17,19 @@ class SettingsActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
 
-        // Load saved settings or show defaults
         binding.apiKeyEditText.setText(prefs.getString("api_key", ""))
         binding.untaxedUrlEditText.setText(prefs.getString("untaxed_url", "https://contact.dvla.gov.uk/report-untaxed-vehicle"))
         binding.noMotUrlEditText.setText(prefs.getString("no_mot_url", "https://www.westyorkshire.police.uk/LiveChat"))
 
         binding.saveSettingsButton.setOnClickListener {
-            val apiKey = binding.apiKeyEditText.text.toString()
-            val untaxedUrl = binding.untaxedUrlEditText.text.toString()
-            val noMotUrl = binding.noMotUrlEditText.text.toString()
-
             prefs.edit()
-                .putString("api_key", apiKey)
-                .putString("untaxed_url", untaxedUrl)
-                .putString("no_mot_url", noMotUrl)
+                .putString("api_key", binding.apiKeyEditText.text.toString().trim())
+                .putString("untaxed_url", binding.untaxedUrlEditText.text.toString().trim())
+                .putString("no_mot_url", binding.noMotUrlEditText.text.toString().trim())
                 .apply()
 
             Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
-            finish() // Close the settings screen
+            finish()
         }
     }
 }

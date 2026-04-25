@@ -1,18 +1,13 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DVLAVehicleCheck</string>
     <string name="main_title">DVLA Vehicle Check</string>
     <string name="reg_number_hint">Registration Number</string>
     <string name="check_vehicle_button">Check Vehicle</string>
     <string name="export_data_button">Export and Email Data</string>
-
     <string name="error_api_key_not_found">API Key not found. Please add it in Settings.</string>
     <string name="error_reg_number_required">Registration Number is required.</string>
     <string name="error_no_details_found">No details found in the response.</string>
-
     <string name="database_status">Records: %1$d | Last Export: %2$s</string>
-
-    <!-- New strings for Settings -->
     <string name="settings_title">Settings</string>
     <string name="api_key_settings_hint">DVLA API Key</string>
     <string name="untaxed_url_hint">Untaxed Vehicle Report URL</string>

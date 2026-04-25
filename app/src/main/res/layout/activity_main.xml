@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView
-    xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
@@ -10,8 +9,20 @@
     <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:padding="24dp"
-        tools:context=".MainActivity">
+        android:padding="24dp">
+
+        <TextView
+            android:id="@+id/versionTextView"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textSize="12sp"
+            android:textColor="#FF0000"
+            android:textStyle="bold"
+            android:layout_marginTop="8dp"
+            android:layout_marginStart="16dp"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            tools:text="VER: 1.1" />
 
         <TextView
             android:id="@+id/titleTextView"
@@ -21,8 +32,8 @@
             android:text="@string/main_title"
             android:textSize="24sp"
             android:textStyle="bold"
-            app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toStartOf="@+id/settingsButton"
+            app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
         <ImageButton
@@ -30,13 +41,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/settings_icon_description"
-            android:padding="8dp"
+            app:layout_constraintBottom_toBottomOf="@id/titleTextView"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintTop_toTopOf="@id/titleTextView"
-            app:layout_constraintBottom_toBottomOf="@id/titleTextView"
-            app:srcCompat="@drawable/ic_settings"
-            tools:ignore="SpeakableTextPresentCheck" />
+            app:srcCompat="@drawable/ic_settings" />
 
         <TextView
             android:id="@+id/databaseStatusTextView"
@@ -44,8 +52,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/titleTextView"
-            tools:text="Records: 0 | Last Export: Never" />
+            app:layout_constraintTop_toBottomOf="@id/titleTextView" />
 
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/regNumberLayout"
@@ -54,6 +61,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:hint="@string/reg_number_hint"
+            app:endIconDrawable="@drawable/ic_camera"
+            app:endIconMode="custom"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/databaseStatusTextView">
@@ -62,18 +71,14 @@
                 android:id="@+id/regNumberEditText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:contentDescription="@string/reg_number_hint"
-                android:minHeight="48dp"
                 android:inputType="textCapCharacters" />
         </com.google.android.material.textfield.TextInputLayout>
-
 
         <Button
             android:id="@+id/checkButton"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:padding="12dp"
             android:text="@string/check_vehicle_button"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
@@ -81,13 +86,13 @@
 
         <Button
             android:id="@+id/exportButton"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:text="@string/export_data_button"
-            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-            app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/checkButton" />
 
         <ProgressBar
@@ -98,8 +103,7 @@
             app:layout_constraintBottom_toBottomOf="@id/checkButton"
             app:layout_constraintEnd_toEndOf="@id/checkButton"
             app:layout_constraintStart_toStartOf="@id/checkButton"
-            app:layout_constraintTop_toTopOf="@id/checkButton"
-            tools:visibility="visible" />
+            app:layout_constraintTop_toTopOf="@id/checkButton" />
 
         <LinearLayout
             android:id="@+id/resultLayout"
@@ -110,39 +114,28 @@
             android:visibility="gone"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/exportButton"
-            tools:visibility="visible">
+            app:layout_constraintTop_toBottomOf="@id/exportButton">
 
             <TextView
                 android:id="@+id/vehicleInfoTextView"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:background="#F3F3F3"
-                android:padding="16dp"
-                android:textColor="@color/status_text_color"
-                tools:text="Make: FORD\nYear: 2015\nColour: BLUE" />
+                android:padding="16dp" />
 
             <TextView
                 android:id="@+id/taxStatusTextView"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:padding="16dp"
-                android:textColor="@color/status_text_color"
-                android:textStyle="bold"
-                tools:background="@color/status_green_bg"
-                tools:text="Tax Status: Taxed" />
+                android:padding="16dp" />
 
             <TextView
                 android:id="@+id/motStatusTextView"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:padding="16dp"
-                android:textColor="@color/status_text_color"
-                android:textStyle="bold"
-                tools:background="@color/status_red_bg"
-                tools:text="MOT Status: Expired" />
+                android:padding="16dp" />
         </LinearLayout>
 
         <TextView
@@ -150,14 +143,10 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:background="@color/status_red_bg"
-            android:padding="16dp"
-            android:textColor="@color/status_text_color"
             android:visibility="gone"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/exportButton"
-            tools:text="Error 403: Forbidden" />
+            app:layout_constraintTop_toBottomOf="@id/exportButton" />
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 </ScrollView>

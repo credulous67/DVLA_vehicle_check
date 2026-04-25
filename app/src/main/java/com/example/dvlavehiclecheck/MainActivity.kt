@@ -6,12 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -19,6 +18,9 @@ import androidx.lifecycle.lifecycleScope
 import com.example.dvlavehiclecheck.databinding.ActivityMainBinding
 import com.google.android.gms.location.LocationServices
 import com.google.gson.Gson
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -29,20 +31,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var dbHelper: DatabaseHelper
     private val gson = Gson()
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private val locationPermissionRequest = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        when {
-            permissions.getOrDefault(Manifest.permission.ACCESS_FINE_LOCATION, false) -> {
-                Toast.makeText(this, "Location permission granted.", Toast.LENGTH_SHORT).show()
-            }
-            permissions.getOrDefault(Manifest.permission.ACCESS_COARSE_LOCATION, false) -> {
-                Toast.makeText(this, "Approximate location only.", Toast.LENGTH_SHORT).show()
-            } else -> {
-            Toast.makeText(this, "Location permission denied.", Toast.LENGTH_SHORT).show()
-        }
-        }
+    private var photoUri: Uri? = null
+    private lateinit var photoFile: File
+
+    private val takePictureLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if (success) photoUri?.let { processImageFromUri(it) }
+    }
+
+    private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { p ->
+        if (p[Manifest.permission.CAMERA] == false) Toast.makeText(this, "Camera needed for OCR", Toast.LENGTH_SHORT).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,238 +50,195 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         dbHelper = DatabaseHelper(this)
+        permissionRequest.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.CAMERA))
 
-        requestLocationPermission()
+        // Version Tracker
+        try {
+            val pInfo = packageManager.getPackageInfo(packageName, 0)
+            binding.versionTextView.text = "Build: v${pInfo.versionName}"
+        } catch (e: Exception) { binding.versionTextView.text = "v?.?" }
+
         updateDatabaseStatus()
 
-        binding.settingsButton.setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
+        binding.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+
+        binding.regNumberLayout.setEndIconOnClickListener {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                photoFile = File(cacheDir, "temp_plate.jpg")
+                photoUri = FileProvider.getUriForFile(this, "$packageName.provider", photoFile)
+                takePictureLauncher.launch(photoUri!!)
+            } else permissionRequest.launch(arrayOf(Manifest.permission.CAMERA))
         }
 
         binding.checkButton.setOnClickListener {
             val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
             val apiKey = prefs.getString("api_key", "") ?: ""
-            val regNumber = binding.regNumberEditText.text.toString().trim().replace(" ", "").uppercase(Locale.ROOT)
+            val reg = binding.regNumberEditText.text.toString().trim().replace(" ", "").uppercase()
 
             if (apiKey.isEmpty()) {
-                Toast.makeText(this, getString(R.string.error_api_key_not_found), Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Add API Key in Settings", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-
-            if (regNumber.isEmpty()) {
-                Toast.makeText(this, getString(R.string.error_reg_number_required), Toast.LENGTH_SHORT).show()
+            if (reg.isEmpty()) {
+                Toast.makeText(this, "Registration required", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-
-            fetchVehicleDetails(apiKey, regNumber)
+            fetchVehicleDetails(apiKey, reg)
         }
 
-        binding.exportButton.setOnClickListener {
-            exportDatabaseToCsvAndEmail()
+        binding.exportButton.setOnClickListener { exportDatabaseToCsvAndEmail() }
+    }
+
+    private fun processImageFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            try {
+                val image = InputImage.fromFilePath(this@MainActivity, uri)
+                recognizer.process(image).addOnSuccessListener { visionText ->
+                    val currentRegex = Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$")
+                    val classicRegex = Regex("^([A-Z][0-9]{1,3}[A-Z]{3})|([A-Z]{3}[0-9]{1,3}[A-Z])$")
+                    val cherishedRegex = Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$")
+
+                    fun validate(input: String): String? {
+                        var text = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
+                        if (text.length == 7 && text.startsWith("L")) text = "A" + text.substring(1)
+                        return if (currentRegex.matches(text) || classicRegex.matches(text) || cherishedRegex.matches(text)) text else null
+                    }
+
+                    var plate: String? = null
+                    for (block in visionText.textBlocks) {
+                        val validatedBlock = validate(block.text.replace("\n", ""))
+                        if (validatedBlock != null) {
+                            plate = validatedBlock
+                            break
+                        }
+
+                        for (line in block.lines) {
+                            val validatedLine = validate(line.text)
+                            if (validatedLine != null) {
+                                plate = validatedLine
+                                break
+                            }
+                        }
+                        if (plate != null) break
+                    }
+
+                    if (plate == null) {
+                        val fullMess = visionText.text.uppercase().replace(Regex("[^A-Z0-9]"), "")
+                        if (fullMess.length >= 7) {
+                            for (i in 0..fullMess.length - 7) {
+                                val window = fullMess.substring(i, i + 7)
+                                if (currentRegex.matches(window)) {
+                                    plate = window
+                                    break
+                                }
+                            }
+                        }
+                    }
+
+                    if (plate != null) {
+                        binding.regNumberEditText.setText(plate)
+                        if (photoFile.exists()) photoFile.delete()
+                    } else {
+                        val debugLines = visionText.textBlocks.flatMap { it.lines }.map { it.text }
+                        showDebugDialog(debugLines)
+                    }
+                }
+            } catch (e: Exception) { Toast.makeText(this@MainActivity, "OCR Fail: ${e.message}", Toast.LENGTH_SHORT).show() }
         }
     }
 
-    private fun requestLocationPermission() {
-        locationPermissionRequest.launch(arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION))
+    private fun showDebugDialog(lines: List<String>) {
+        AlertDialog.Builder(this)
+            .setTitle("ALPR Debug")
+            .setMessage("OCR saw these but no match:\n\n${lines.joinToString("\n")}")
+            .setPositiveButton("OK", null)
+            .show()
     }
 
-    private fun fetchVehicleDetails(apiKey: String, regNumber: String) {
+    private fun fetchVehicleDetails(apiKey: String, reg: String) {
         binding.progressBar.visibility = View.VISIBLE
         binding.checkButton.isEnabled = false
-        binding.resultLayout.visibility = View.GONE
-        binding.errorTextView.visibility = View.GONE
+        val fused = LocationServices.getFusedLocationProviderClient(this)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            fused.lastLocation.addOnSuccessListener { loc -> performApiRequest(apiKey, reg, loc?.latitude ?: 0.0, loc?.longitude ?: 0.0) }
+        } else performApiRequest(apiKey, reg, 0.0, 0.0)
+    }
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "Location permission is required to save data.", Toast.LENGTH_LONG).show()
-            binding.progressBar.visibility = View.GONE
-            binding.checkButton.isEnabled = true
-            return
-        }
-
-        val fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        fusedLocationClient.lastLocation.addOnSuccessListener { location ->
-            val latitude = location?.latitude ?: 0.0
-            val longitude = location?.longitude ?: 0.0
-
-            lifecycleScope.launch {
-                try {
-                    val request = VehicleRequest(registrationNumber = regNumber)
-                    val response = RetrofitClient.instance.getVehicleDetails(apiKey, request)
-
-                    if (response.isSuccessful) {
-                        val vehicleDetails = response.body()
-                        saveCheckToDb(latitude, longitude, vehicleDetails)
-                        displaySuccess(vehicleDetails)
-                    } else {
-                        val errorBody = response.errorBody()?.string() ?: "Unknown error"
-                        displayError("Error ${response.code()}: $errorBody")
-                    }
-                } catch (e: Exception) {
-                    displayError("Network request failed: ${e.message}")
-                } finally {
-                    binding.progressBar.visibility = View.GONE
-                    binding.checkButton.isEnabled = true
-                }
+    private fun performApiRequest(apiKey: String, reg: String, lat: Double, lon: Double) {
+        lifecycleScope.launch {
+            try {
+                val response = RetrofitClient.instance.getVehicleDetails(apiKey, VehicleRequest(reg))
+                if (response.isSuccessful) {
+                    saveCheckToDb(lat, lon, response.body())
+                    displaySuccess(response.body())
+                } else displayError("API Error ${response.code()}")
+            } catch (e: Exception) { displayError(e.message ?: "Network Fail") }
+            finally {
+                binding.progressBar.visibility = View.GONE
+                binding.checkButton.isEnabled = true
             }
         }
     }
 
-    private fun saveCheckToDb(latitude: Double, longitude: Double, response: VehicleDetailsResponse?) {
-        val db = dbHelper.writableDatabase
-        val values = ContentValues().apply {
+    private fun saveCheckToDb(lat: Double, lon: Double, res: VehicleDetailsResponse?) {
+        val v = ContentValues().apply {
             put(DbContract.VehicleEntry.COLUMN_NAME_TIMESTAMP, System.currentTimeMillis())
-            put(DbContract.VehicleEntry.COLUMN_NAME_LATITUDE, latitude)
-            put(DbContract.VehicleEntry.COLUMN_NAME_LONGITUDE, longitude)
-            put(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE, gson.toJson(response))
+            put(DbContract.VehicleEntry.COLUMN_NAME_LATITUDE, lat)
+            put(DbContract.VehicleEntry.COLUMN_NAME_LONGITUDE, lon)
+            put(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE, gson.toJson(res))
         }
-        db.insert(DbContract.VehicleEntry.TABLE_NAME, null, values)
+        dbHelper.writableDatabase.insert(DbContract.VehicleEntry.TABLE_NAME, null, v)
         updateDatabaseStatus()
+    }
+
+    private fun displaySuccess(d: VehicleDetailsResponse?) {
+        binding.resultLayout.visibility = View.VISIBLE
+        binding.errorTextView.visibility = View.GONE
+        d?.let {
+            binding.vehicleInfoTextView.text = "Reg: ${it.registrationNumber}\nMake: ${it.make}\nColour: ${it.colour}"
+            setupStatus(binding.taxStatusTextView, it.taxStatus, "Tax: ${it.taxStatus}", "untaxed_url")
+            setupStatus(binding.motStatusTextView, it.motStatus, "MOT: ${it.motStatus}", "no_mot_url")
+        }
+    }
+
+    private fun setupStatus(tv: android.widget.TextView, status: String?, label: String, urlKey: String) {
+        tv.text = label
+        val isOk = status?.contains("Taxed", true) == true || status?.contains("Valid", true) == true
+        tv.setBackgroundColor(ContextCompat.getColor(this, if (isOk) R.color.status_green_bg else R.color.status_red_bg))
+        tv.setOnClickListener {
+            if (!isOk) {
+                val url = getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getString(urlKey, "")
+                if (!url.isNullOrEmpty()) openUrl(url)
+            }
+        }
+    }
+
+    private fun openUrl(url: String) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    private fun displayError(m: String) { binding.errorTextView.apply { visibility = View.VISIBLE; text = m } }
+    private fun updateDatabaseStatus() {
+        val c = dbHelper.getRecordCount()
+        binding.databaseStatusTextView.text = "Records: $c"
     }
 
     private fun exportDatabaseToCsvAndEmail() {
         val db = dbHelper.readableDatabase
         val cursor = db.query(DbContract.VehicleEntry.TABLE_NAME, null, null, null, null, null, null)
-
-        if (cursor.count == 0) {
-            Toast.makeText(this, "No data to export.", Toast.LENGTH_SHORT).show()
-            cursor.close()
-            return
-        }
-
-        val csvFile = createCsvFile()
-
-        try {
-            csvFile.bufferedWriter().use { out ->
-                out.write("Timestamp,Latitude,Longitude,RegistrationNumber,Make,Year,Colour,TaxStatus,TaxDueDate,MOTStatus,MOTExpiry\n")
-                while (cursor.moveToNext()) {
-                    val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_TIMESTAMP))
-                    val latitude = cursor.getDouble(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_LATITUDE))
-                    val longitude = cursor.getDouble(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_LONGITUDE))
-                    val jsonResponse = cursor.getString(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE))
-                    val details = gson.fromJson(jsonResponse, VehicleDetailsResponse::class.java)
-                    val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
-
-                    out.write("\"$date\",$latitude,$longitude,${details?.registrationNumber ?: ""},${details?.make ?: ""},${details?.yearOfManufacture ?: ""},${details?.colour ?: ""},${details?.taxStatus ?: ""},${details?.taxDueDate ?: ""},${details?.motStatus ?: ""},${details?.motExpiryDate ?: ""}\n")
-                }
+        if (cursor.count == 0) return
+        val file = File(cacheDir, "Export.csv")
+        file.bufferedWriter().use { out ->
+            out.write("Time,Lat,Lon,Reg,Make\n")
+            while (cursor.moveToNext()) {
+                val res = gson.fromJson(cursor.getString(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE)), VehicleDetailsResponse::class.java)
+                out.write("${cursor.getLong(1)},${cursor.getDouble(2)},${cursor.getDouble(3)},${res?.registrationNumber},${res?.make}\n")
             }
-            cursor.close()
-            emailCsvFile(csvFile)
-        } catch (e: Exception) {
-            Toast.makeText(this, "Failed to write CSV file.", Toast.LENGTH_SHORT).show()
-            e.printStackTrace()
         }
-    }
-
-    private fun createCsvFile(): File {
-        val deviceName = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-        val fileName = "${deviceName.replace(" ", "_")}_${date}.csv"
-        return File(cacheDir, fileName)
-    }
-
-    private fun emailCsvFile(file: File) {
-        val fileUri = FileProvider.getUriForFile(this, "${applicationContext.packageName}.provider", file)
-
-        val emailIntent = Intent(Intent.ACTION_SEND).apply {
+        cursor.close()
+        val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"
             putExtra(Intent.EXTRA_EMAIL, arrayOf("steve@credulous.org"))
-            putExtra(Intent.EXTRA_SUBJECT, "Vehicle Check Data: ${file.name}")
-            putExtra(Intent.EXTRA_TEXT, "Attached is the vehicle check data.")
-            putExtra(Intent.EXTRA_STREAM, fileUri)
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-
-        try {
-            startActivity(Intent.createChooser(emailIntent, "Send email..."))
-            clearDatabase()
-        } catch (e: Exception) {
-            Toast.makeText(this, "No email app found.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun clearDatabase() {
-        val db = dbHelper.writableDatabase
-        db.delete(DbContract.VehicleEntry.TABLE_NAME, null, null)
-        Toast.makeText(this, "Database cleared.", Toast.LENGTH_SHORT).show()
-
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putLong("last_export_date", System.currentTimeMillis()).apply()
-        updateDatabaseStatus()
-    }
-
-    private fun updateDatabaseStatus() {
-        val recordCount = dbHelper.getRecordCount()
-        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        val lastExportTimestamp = prefs.getLong("last_export_date", 0)
-
-        val lastExportDate = if (lastExportTimestamp == 0L) {
-            "Never"
-        } else {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(lastExportTimestamp))
-        }
-
-        binding.databaseStatusTextView.text = getString(R.string.database_status, recordCount, lastExportDate)
-    }
-
-    private fun displaySuccess(details: VehicleDetailsResponse?) {
-        binding.resultLayout.visibility = View.VISIBLE
-        binding.errorTextView.visibility = View.GONE
-
-        if (details != null) {
-            binding.regNumberEditText.text?.clear()
-
-            val infoText = """
-                Registration: ${details.registrationNumber ?: "N/A"}
-                Make: ${details.make ?: "N/A"}
-                Year: ${details.yearOfManufacture ?: "N/A"}
-                Colour: ${details.colour ?: "N/A"}
-            """.trimIndent()
-            binding.vehicleInfoTextView.text = infoText
-
-            val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-            val untaxedUrl = prefs.getString("untaxed_url", "https://contact.dvla.gov.uk/report-untaxed-vehicle")
-            val noMotUrl = prefs.getString("no_mot_url", "https://www.westyorkshire.police.uk/LiveChat")
-
-            binding.taxStatusTextView.text = "Tax: ${details.taxStatus ?: "N/A"} (Due: ${details.taxDueDate ?: "N/A"})"
-            if (details.taxStatus?.equals("Taxed", ignoreCase = true) == true) {
-                binding.taxStatusTextView.setBackgroundColor(ContextCompat.getColor(this, R.color.status_green_bg))
-                binding.taxStatusTextView.setOnClickListener(null)
-            } else {
-                binding.taxStatusTextView.setBackgroundColor(ContextCompat.getColor(this, R.color.status_red_bg))
-                binding.taxStatusTextView.setOnClickListener {
-                    openUrl(untaxedUrl!!)
-                }
-            }
-
-            binding.motStatusTextView.text = "MOT: ${details.motStatus ?: "N/A"} (Expires: ${details.motExpiryDate ?: "N/A"})"
-            val isMotOk = details.motStatus?.equals("Valid", ignoreCase = true) == true ||
-                    details.motStatus?.equals("No details held by DVLA", ignoreCase = true) == true
-
-            if (isMotOk) {
-                binding.motStatusTextView.setBackgroundColor(ContextCompat.getColor(this, R.color.status_green_bg))
-                binding.motStatusTextView.setOnClickListener(null)
-            } else {
-                binding.motStatusTextView.setBackgroundColor(ContextCompat.getColor(this, R.color.status_red_bg))
-                binding.motStatusTextView.setOnClickListener {
-                    openUrl(noMotUrl!!)
-                }
-            }
-        } else {
-            displayError(getString(R.string.error_no_details_found))
-        }
-    }
-
-    private fun openUrl(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW)
-        intent.data = Uri.parse(url)
-        startActivity(intent)
-    }
-
-    private fun displayError(errorMessage: String) {
-        binding.resultLayout.visibility = View.GONE
-        binding.errorTextView.visibility = View.VISIBLE
-        binding.errorTextView.text = errorMessage
+        }, "Send Export"))
     }
 }
