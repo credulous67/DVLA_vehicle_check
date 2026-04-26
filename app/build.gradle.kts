@@ -12,7 +12,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 2
-        versionName = "1.1-beta-5" // Update this to track your builds visually
+        versionName = "1.1-beta-9" // Update this to track your builds visually
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
