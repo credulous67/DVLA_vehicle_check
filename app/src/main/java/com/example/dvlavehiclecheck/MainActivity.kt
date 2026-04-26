@@ -252,8 +252,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportDatabaseToCsvAndEmail() {
-        val db = dbHelper.readableDatabase
+        val db = dbHelper.writableDatabase // Use writable so we can delete later
         val cursor = db.query(DbContract.VehicleEntry.TABLE_NAME, null, null, null, null, null, null)
+
         if (cursor.count == 0) {
             Toast.makeText(this, "No data to export", Toast.LENGTH_SHORT).show()
             cursor.close()
@@ -261,39 +262,48 @@ class MainActivity : AppCompatActivity() {
         }
 
         val file = File(cacheDir, "VehicleCheckExport.csv")
-        file.bufferedWriter().use { out ->
-            // Updated Header for more detail
-            out.write("Timestamp,Lat,Lon,Reg,Make,Colour,Tax Status,Tax Due,MOT Status,MOT Expiry\n")
+        try {
+            file.bufferedWriter().use { out ->
+                out.write("Timestamp,Lat,Lon,Reg,Make,Colour,Tax Status,Tax Due,MOT Status,MOT Expiry\n")
+                while (cursor.moveToNext()) {
+                    val json = cursor.getString(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE))
+                    val res = gson.fromJson(json, VehicleDetailsResponse::class.java)
 
-            while (cursor.moveToNext()) {
-                val json = cursor.getString(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE))
-                val res = gson.fromJson(json, VehicleDetailsResponse::class.java)
+                    val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(cursor.getLong(1)))
+                    val lat = cursor.getDouble(2)
+                    val lon = cursor.getDouble(3)
 
-                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(cursor.getLong(1)))
-                val lat = cursor.getDouble(2)
-                val lon = cursor.getDouble(3)
-
-                // Writing the expanded row
-                out.write("$timestamp,$lat,$lon,${res?.registrationNumber},${res?.make},${res?.colour}," +
-                        "${res?.taxStatus},${res?.taxDueDate ?: "N/A"}," +
-                        "${res?.motStatus},${res?.motExpiryDate ?: "N/A"}\n")
+                    out.write("$timestamp,$lat,$lon,${res?.registrationNumber},${res?.make},${res?.colour}," +
+                            "${res?.taxStatus},${res?.taxDueDate ?: "N/A"}," +
+                            "${res?.motStatus},${res?.motExpiryDate ?: "N/A"}\n")
+                }
             }
-        }
-        cursor.close()
 
-        val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/csv"
-            putExtra(Intent.EXTRA_EMAIL, arrayOf("steve@credulous.org"))
-            putExtra(Intent.EXTRA_SUBJECT, "Vehicle Check Data Export")
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        startActivity(Intent.createChooser(intent, "Send Export via..."))
+            // 1. Trigger the Email
+            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_EMAIL, arrayOf("steve@credulous.org"))
+                putExtra(Intent.EXTRA_SUBJECT, "Vehicle Check Data Export")
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Send Export via..."))
 
-        // Optional: Update the "Last Export" text
-        getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
-            .putLong("last_export_date", System.currentTimeMillis()).apply()
-        updateDatabaseStatus()
+            // 2. Clear the Database
+            db.delete(DbContract.VehicleEntry.TABLE_NAME, null, null)
+
+            // 3. Update Preferences & UI
+            getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
+                .putLong("last_export_date", System.currentTimeMillis()).apply()
+
+            updateDatabaseStatus()
+            Toast.makeText(this, "Database cleared and export ready", Toast.LENGTH_SHORT).show()
+
+        } catch (e: Exception) {
+            Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+        } finally {
+            cursor.close()
+        }
     }
 }
