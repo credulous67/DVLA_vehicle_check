@@ -100,19 +100,16 @@ class MainActivity : AppCompatActivity() {
                     val cherishedRegex = Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$")
 
                     fun validateAndFix(input: String): String? {
-                        // 1. Strip all non-alphanumeric (Fixes "-PF08" -> "PF08")
                         var clean = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
-
-                        // 2. If it's 7 chars, apply UK 2001 "Pattern Correction"
                         if (clean.length == 7) {
                             val chars = clean.toCharArray()
                             for (i in chars.indices) {
                                 when (i) {
-                                    0, 1, 4, 5, 6 -> { // Should be LETTERS
+                                    0, 1, 4, 5, 6 -> {
                                         if (chars[i] == '1') chars[i] = 'I'
                                         if (chars[i] == '0') chars[i] = 'O'
                                     }
-                                    2, 3 -> { // Should be DIGITS (Fixes "I" -> "1", "O" -> "0")
+                                    2, 3 -> {
                                         if (chars[i] == 'I') chars[i] = '1'
                                         if (chars[i] == 'L') chars[i] = '1'
                                         if (chars[i] == 'O') chars[i] = '0'
@@ -123,42 +120,42 @@ class MainActivity : AppCompatActivity() {
                             }
                             clean = String(chars)
                         }
-
-                        return if (currentRegex.matches(clean) || classicRegex.matches(clean) || cherishedRegex.matches(clean)) {
-                            clean
-                        } else null
+                        return if (currentRegex.matches(clean) || classicRegex.matches(clean) || cherishedRegex.matches(clean)) clean else null
                     }
 
                     var plate: String? = null
                     val debugLines = mutableListOf<String>()
 
-                    // Primary Search: Check blocks and lines
                     for (block in visionText.textBlocks) {
-                        validateAndFix(block.text.replace("\n", ""))?.let { plate = it }
-                        if (plate != null) break
-
+                        val vBlock = validateAndFix(block.text.replace("\n", ""))
+                        if (vBlock != null) {
+                            plate = vBlock
+                            break
+                        }
                         for (line in block.lines) {
                             debugLines.add(line.text)
-                            validateAndFix(line.text)?.let { plate = it }
-                            if (plate != null) break
+                            val vLine = validateAndFix(line.text)
+                            if (vLine != null) {
+                                plate = vLine
+                                break
+                            }
                         }
                         if (plate != null) break
                     }
 
-                    // Fallback: Sliding Window (for busy backgrounds)
                     if (plate == null) {
                         val fullMess = visionText.text.uppercase().replace(Regex("[^A-Z0-9]"), "")
-                        for (len in 7 downTo 4) {
+                        outer@for (len in 7 downTo 4) {
                             if (fullMess.length >= len) {
                                 for (i in 0..fullMess.length - len) {
                                     val window = fullMess.substring(i, i + len)
-                                    validateAndFix(window)?.let {
-                                        plate = it
-                                        break
+                                    val validated = validateAndFix(window)
+                                    if (validated != null) {
+                                        plate = validated
+                                        break@outer
                                     }
                                 }
                             }
-                            if (plate != null) break
                         }
                     }
 
