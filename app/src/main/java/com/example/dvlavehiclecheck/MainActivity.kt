@@ -154,13 +154,21 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     // Priority 2: Sliding Window scan on raw character stream
+                    // 2. SMART FALLBACK: Sliding Window scan on raw character stream
                     if (plate == null) {
                         val fullMess = visionText.text.uppercase().replace(Regex("[^A-Z0-9]"), "")
+
                         outer@for (len in 7 downTo 4) {
                             if (fullMess.length >= len) {
                                 for (i in 0..fullMess.length - len) {
                                     val window = fullMess.substring(i, i + len)
-                                    validateAndFix(window)?.let { plate = it; return@outer }
+
+                                    // Use a standard 'if' instead of '.let' to allow 'break@outer'
+                                    val validated = validateAndFix(window)
+                                    if (validated != null) {
+                                        plate = validated
+                                        break@outer // This now works perfectly
+                                    }
                                 }
                             }
                         }
