@@ -95,55 +95,70 @@ class MainActivity : AppCompatActivity() {
                 val image = InputImage.fromFilePath(this@MainActivity, uri)
                 recognizer.process(image).addOnSuccessListener { visionText ->
 
-                    // Comprehensive UK Regex List
-                    val patterns = listOf(
-                        Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$"),          // Current: AB12 CDE
-                        Regex("^[A-Z][0-9]{1,3}[A-Z]{3}$"),           // Prefix: A123 BCD (Matches V18DCR)
-                        Regex("^[A-Z]{3}[0-9]{1,3}[A-Z]$"),           // Suffix: ABC 123D
-                        Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$") // Cherished: 1 ABC / ABC 1
-                    )
+                    val currentRegex = Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$")
+                    val classicRegex = Regex("^([A-Z][0-9]{1,3}[A-Z]{3})|([A-Z]{3}[0-9]{1,3}[A-Z])$")
+                    val cherishedRegex = Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$")
 
-                    fun validate(input: String): String? {
-                        var text = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
-                        // Fuzzy fix for 'L' instead of 'A'
-                        if (text.length == 7 && text.startsWith("L")) text = "A" + text.substring(1)
+                    fun validateAndFix(input: String): String? {
+                        // 1. Strip all non-alphanumeric (Fixes "-PF08" -> "PF08")
+                        var clean = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
 
-                        for (pattern in patterns) {
-                            if (pattern.matches(text)) return text
+                        // 2. If it's 7 chars, apply UK 2001 "Pattern Correction"
+                        if (clean.length == 7) {
+                            val chars = clean.toCharArray()
+                            for (i in chars.indices) {
+                                when (i) {
+                                    0, 1, 4, 5, 6 -> { // Should be LETTERS
+                                        if (chars[i] == '1') chars[i] = 'I'
+                                        if (chars[i] == '0') chars[i] = 'O'
+                                    }
+                                    2, 3 -> { // Should be DIGITS (Fixes "I" -> "1", "O" -> "0")
+                                        if (chars[i] == 'I') chars[i] = '1'
+                                        if (chars[i] == 'L') chars[i] = '1'
+                                        if (chars[i] == 'O') chars[i] = '0'
+                                        if (chars[i] == 'S') chars[i] = '5'
+                                        if (chars[i] == 'B') chars[i] = '8'
+                                    }
+                                }
+                            }
+                            clean = String(chars)
                         }
-                        return null
+
+                        return if (currentRegex.matches(clean) || classicRegex.matches(clean) || cherishedRegex.matches(clean)) {
+                            clean
+                        } else null
                     }
 
                     var plate: String? = null
+                    val debugLines = mutableListOf<String>()
 
-                    // 1. Check Blocks and Lines first
+                    // Primary Search: Check blocks and lines
                     for (block in visionText.textBlocks) {
-                        validate(block.text.replace("\n", ""))?.let { plate = it }
+                        validateAndFix(block.text.replace("\n", ""))?.let { plate = it }
                         if (plate != null) break
 
                         for (line in block.lines) {
-                            validate(line.text)?.let { plate = it }
+                            debugLines.add(line.text)
+                            validateAndFix(line.text)?.let { plate = it }
                             if (plate != null) break
                         }
                         if (plate != null) break
                     }
 
-                    // 2. SMART FALLBACK: If no direct match, scan the "Full Mess" for patterns
+                    // Fallback: Sliding Window (for busy backgrounds)
                     if (plate == null) {
                         val fullMess = visionText.text.uppercase().replace(Regex("[^A-Z0-9]"), "")
-
-                        // We scan for windows of 7, 6, 5, 4, and 3 characters
-                        // This will catch V18DCR (6 chars) even if OCR saw "THECARV18DCR"
-                        outer@for (len in 7 downTo 3) {
+                        for (len in 7 downTo 4) {
                             if (fullMess.length >= len) {
                                 for (i in 0..fullMess.length - len) {
                                     val window = fullMess.substring(i, i + len)
-                                    if (validate(window) != null) {
-                                        plate = window
-                                        break@outer
+                                    validateAndFix(window)?.let {
+                                        plate = it
+                                        break
                                     }
                                 }
                             }
+                            if (plate != null) break
                         }
                     }
 
@@ -151,7 +166,7 @@ class MainActivity : AppCompatActivity() {
                         binding.regNumberEditText.setText(plate)
                         if (photoFile.exists()) photoFile.delete()
                     } else {
-                        showDebugDialog(visionText.textBlocks.flatMap { it.lines }.map { it.text })
+                        showDebugDialog(debugLines)
                     }
                 }
             } catch (e: Exception) {
