@@ -41,7 +41,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { p ->
-        if (p[Manifest.permission.CAMERA] == false) Toast.makeText(this, "Camera needed for OCR", Toast.LENGTH_SHORT).show()
+        if (p[Manifest.permission.CAMERA] == false) {
+            Toast.makeText(this, "Camera permission required for scanning", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,22 +54,28 @@ class MainActivity : AppCompatActivity() {
         dbHelper = DatabaseHelper(this)
         permissionRequest.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.CAMERA))
 
-        // Version Tracker
+        // Version Tracker UI
         try {
             val pInfo = packageManager.getPackageInfo(packageName, 0)
             binding.versionTextView.text = "Build: v${pInfo.versionName}"
-        } catch (e: Exception) { binding.versionTextView.text = "v?.?" }
+        } catch (e: Exception) {
+            binding.versionTextView.text = "v?.?"
+        }
 
         updateDatabaseStatus()
 
-        binding.settingsButton.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        binding.settingsButton.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
 
         binding.regNumberLayout.setEndIconOnClickListener {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 photoFile = File(cacheDir, "temp_plate.jpg")
                 photoUri = FileProvider.getUriForFile(this, "$packageName.provider", photoFile)
                 takePictureLauncher.launch(photoUri!!)
-            } else permissionRequest.launch(arrayOf(Manifest.permission.CAMERA))
+            } else {
+                permissionRequest.launch(arrayOf(Manifest.permission.CAMERA))
+            }
         }
 
         binding.checkButton.setOnClickListener {
@@ -76,11 +84,11 @@ class MainActivity : AppCompatActivity() {
             val reg = binding.regNumberEditText.text.toString().trim().replace(" ", "").uppercase()
 
             if (apiKey.isEmpty()) {
-                Toast.makeText(this, "Add API Key in Settings", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Please add your API Key in Settings", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             if (reg.isEmpty()) {
-                Toast.makeText(this, "Registration required", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Enter or scan a registration", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             fetchVehicleDetails(apiKey, reg)
@@ -89,71 +97,70 @@ class MainActivity : AppCompatActivity() {
         binding.exportButton.setOnClickListener { exportDatabaseToCsvAndEmail() }
     }
 
+    private fun validateAndFix(input: String): String? {
+        // 1. Strip all non-alphanumeric (Fixes "-PF08" -> "PF08")
+        var clean = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val len = clean.length
+        if (len < 3 || len > 7) return null
+
+        val chars = clean.toCharArray()
+
+        // OCR Correction Helpers
+        fun toNum(c: Char) = when(c) { 'I','L' -> '1'; 'Z' -> '2'; 'S' -> '5'; 'G' -> '6'; 'T' -> '7'; 'B' -> '8'; 'O','D','Q' -> '0'; else -> c }
+        fun toAlpha(c: Char) = when(c) { '1' -> 'I'; '2' -> 'Z'; '5' -> 'S'; '6' -> 'G'; '7' -> 'T'; '8' -> 'B'; '0' -> 'O'; else -> c }
+
+        // Era-Specific Logic
+        when {
+            // CURRENT STANDARD (7 chars: LL NN LLL) - e.g., PY16 LNZ
+            len == 7 && clean.substring(0,2).matches(Regex("[A-Z10]{2}")) -> {
+                for (i in 0..1) chars[i] = toAlpha(chars[i])
+                for (i in 2..3) chars[i] = toNum(chars[i])
+                for (i in 4..6) chars[i] = toAlpha(chars[i])
+            }
+
+            // PREFIX STYLE (5-7 chars: L (1-3 N) LLL) - e.g., R18 SLP
+            len in 5..7 && clean.takeLast(3).contains(Regex("[A-Z10]{3}")) -> {
+                chars[0] = toAlpha(chars[0])
+                for (i in 1 until (len - 3)) chars[i] = toNum(chars[i])
+                for (i in (len - 3) until len) chars[i] = toAlpha(chars[i])
+            }
+        }
+
+        val fixed = String(chars)
+
+        val currentRegex = Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$")
+        val classicRegex = Regex("^([A-Z][0-9]{1,3}[A-Z]{3})|([A-Z]{3}[0-9]{1,3}[A-Z])$")
+        val cherishedRegex = Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$")
+
+        return if (currentRegex.matches(fixed) || classicRegex.matches(fixed) || cherishedRegex.matches(fixed)) fixed else null
+    }
+
     private fun processImageFromUri(uri: Uri) {
         lifecycleScope.launch {
             try {
                 val image = InputImage.fromFilePath(this@MainActivity, uri)
                 recognizer.process(image).addOnSuccessListener { visionText ->
-
-                    val currentRegex = Regex("^[A-Z]{2}[0-9]{2}[A-Z]{3}$")
-                    val classicRegex = Regex("^([A-Z][0-9]{1,3}[A-Z]{3})|([A-Z]{3}[0-9]{1,3}[A-Z])$")
-                    val cherishedRegex = Regex("^([0-9]{1,4}[A-Z]{1,3})|([A-Z]{1,3}[0-9]{1,4})$")
-
-                    fun validateAndFix(input: String): String? {
-                        var clean = input.uppercase().replace(Regex("[^A-Z0-9]"), "")
-                        if (clean.length == 7) {
-                            val chars = clean.toCharArray()
-                            for (i in chars.indices) {
-                                when (i) {
-                                    0, 1, 4, 5, 6 -> {
-                                        if (chars[i] == '1') chars[i] = 'I'
-                                        if (chars[i] == '0') chars[i] = 'O'
-                                    }
-                                    2, 3 -> {
-                                        if (chars[i] == 'I') chars[i] = '1'
-                                        if (chars[i] == 'L') chars[i] = '1'
-                                        if (chars[i] == 'O') chars[i] = '0'
-                                        if (chars[i] == 'S') chars[i] = '5'
-                                        if (chars[i] == 'B') chars[i] = '8'
-                                    }
-                                }
-                            }
-                            clean = String(chars)
-                        }
-                        return if (currentRegex.matches(clean) || classicRegex.matches(clean) || cherishedRegex.matches(clean)) clean else null
-                    }
-
                     var plate: String? = null
-                    val debugLines = mutableListOf<String>()
 
+                    // Priority 1: Check structured blocks and lines
                     for (block in visionText.textBlocks) {
-                        val vBlock = validateAndFix(block.text.replace("\n", ""))
-                        if (vBlock != null) {
-                            plate = vBlock
-                            break
-                        }
+                        validateAndFix(block.text.replace("\n", ""))?.let { plate = it }
+                        if (plate != null) break
                         for (line in block.lines) {
-                            debugLines.add(line.text)
-                            val vLine = validateAndFix(line.text)
-                            if (vLine != null) {
-                                plate = vLine
-                                break
-                            }
+                            validateAndFix(line.text)?.let { plate = it }
+                            if (plate != null) break
                         }
                         if (plate != null) break
                     }
 
+                    // Priority 2: Sliding Window scan on raw character stream
                     if (plate == null) {
                         val fullMess = visionText.text.uppercase().replace(Regex("[^A-Z0-9]"), "")
                         outer@for (len in 7 downTo 4) {
                             if (fullMess.length >= len) {
                                 for (i in 0..fullMess.length - len) {
                                     val window = fullMess.substring(i, i + len)
-                                    val validated = validateAndFix(window)
-                                    if (validated != null) {
-                                        plate = validated
-                                        break@outer
-                                    }
+                                    validateAndFix(window)?.let { plate = it; return@outer }
                                 }
                             }
                         }
@@ -163,11 +170,11 @@ class MainActivity : AppCompatActivity() {
                         binding.regNumberEditText.setText(plate)
                         if (photoFile.exists()) photoFile.delete()
                     } else {
-                        showDebugDialog(debugLines)
+                        showDebugDialog(visionText.textBlocks.flatMap { it.lines }.map { it.text })
                     }
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "OCR Fail: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "OCR Error: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -175,18 +182,25 @@ class MainActivity : AppCompatActivity() {
     private fun showDebugDialog(lines: List<String>) {
         AlertDialog.Builder(this)
             .setTitle("ALPR Debug")
-            .setMessage("OCR saw these but no match:\n\n${lines.joinToString("\n")}")
-            .setPositiveButton("OK", null)
-            .show()
+            .setMessage("No plate matched. OCR saw:\n\n${lines.joinToString("\n")}")
+            .setPositiveButton("OK", null).show()
     }
 
     private fun fetchVehicleDetails(apiKey: String, reg: String) {
+        // UI Reset: Clear old data and errors immediately
         binding.progressBar.visibility = View.VISIBLE
         binding.checkButton.isEnabled = false
+        binding.resultLayout.visibility = View.GONE
+        binding.errorTextView.visibility = View.GONE
+
         val fused = LocationServices.getFusedLocationProviderClient(this)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            fused.lastLocation.addOnSuccessListener { loc -> performApiRequest(apiKey, reg, loc?.latitude ?: 0.0, loc?.longitude ?: 0.0) }
-        } else performApiRequest(apiKey, reg, 0.0, 0.0)
+            fused.lastLocation.addOnSuccessListener { loc ->
+                performApiRequest(apiKey, reg, loc?.latitude ?: 0.0, loc?.longitude ?: 0.0)
+            }
+        } else {
+            performApiRequest(apiKey, reg, 0.0, 0.0)
+        }
     }
 
     private fun performApiRequest(apiKey: String, reg: String, lat: Double, lon: Double) {
@@ -196,12 +210,27 @@ class MainActivity : AppCompatActivity() {
                 if (response.isSuccessful) {
                     saveCheckToDb(lat, lon, response.body())
                     displaySuccess(response.body())
-                } else displayError("API Error ${response.code()}")
-            } catch (e: Exception) { displayError(e.message ?: "Network Fail") }
-            finally {
+                } else {
+                    displayError("API Error ${response.code()}")
+                }
+            } catch (e: Exception) {
+                displayError(e.message ?: "Network Fail")
+            } finally {
                 binding.progressBar.visibility = View.GONE
                 binding.checkButton.isEnabled = true
             }
+        }
+    }
+
+    private fun displayError(msg: String) {
+        binding.resultLayout.visibility = View.GONE
+        binding.errorTextView.visibility = View.VISIBLE
+        binding.errorTextView.setTextColor(ContextCompat.getColor(this, android.R.color.holo_red_dark))
+
+        if (msg.contains("404")) {
+            binding.errorTextView.text = "⚠️ VEHICLE NOT FOUND\nNo DVLA record exists for this registration."
+        } else {
+            binding.errorTextView.text = "❌ ERROR\n$msg"
         }
     }
 
@@ -220,15 +249,9 @@ class MainActivity : AppCompatActivity() {
         binding.resultLayout.visibility = View.VISIBLE
         binding.errorTextView.visibility = View.GONE
         d?.let {
-            binding.vehicleInfoTextView.text = "Reg: ${it.registrationNumber}\nMake: ${it.make}\nColour: ${it.colour}"
-
-            // Tax Display with Date
-            val taxLabel = "Tax: ${it.taxStatus} (Due: ${it.taxDueDate ?: "N/A"})"
-            setupStatus(binding.taxStatusTextView, it.taxStatus, taxLabel, "untaxed_url")
-
-            // MOT Display with Date
-            val motLabel = "MOT: ${it.motStatus} (Expires: ${it.motExpiryDate ?: "N/A"})"
-            setupStatus(binding.motStatusTextView, it.motStatus, motLabel, "no_mot_url")
+            binding.vehicleInfoTextView.text = "Registration: ${it.registrationNumber}\nMake: ${it.make}\nColour: ${it.colour}"
+            setupStatus(binding.taxStatusTextView, it.taxStatus, "Tax: ${it.taxStatus}", "untaxed_url")
+            setupStatus(binding.motStatusTextView, it.motStatus, "MOT: ${it.motStatus}", "no_mot_url")
         }
     }
 
@@ -239,71 +262,37 @@ class MainActivity : AppCompatActivity() {
         tv.setOnClickListener {
             if (!isOk) {
                 val url = getSharedPreferences("app_prefs", Context.MODE_PRIVATE).getString(urlKey, "")
-                if (!url.isNullOrEmpty()) openUrl(url)
+                if (!url.isNullOrEmpty()) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }
         }
     }
 
-    private fun openUrl(url: String) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-    private fun displayError(m: String) { binding.errorTextView.apply { visibility = View.VISIBLE; text = m } }
     private fun updateDatabaseStatus() {
-        val c = dbHelper.getRecordCount()
-        binding.databaseStatusTextView.text = "Records: $c"
+        binding.databaseStatusTextView.text = "Records: ${dbHelper.getRecordCount()}"
     }
 
     private fun exportDatabaseToCsvAndEmail() {
-        val db = dbHelper.writableDatabase // Use writable so we can delete later
+        val db = dbHelper.readableDatabase
         val cursor = db.query(DbContract.VehicleEntry.TABLE_NAME, null, null, null, null, null, null)
-
         if (cursor.count == 0) {
-            Toast.makeText(this, "No data to export", Toast.LENGTH_SHORT).show()
-            cursor.close()
-            return
+            Toast.makeText(this, "Database empty", Toast.LENGTH_SHORT).show()
+            cursor.close(); return
         }
-
-        val file = File(cacheDir, "VehicleCheckExport.csv")
-        try {
-            file.bufferedWriter().use { out ->
-                out.write("Timestamp,Lat,Lon,Reg,Make,Colour,Tax Status,Tax Due,MOT Status,MOT Expiry\n")
-                while (cursor.moveToNext()) {
-                    val json = cursor.getString(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE))
-                    val res = gson.fromJson(json, VehicleDetailsResponse::class.java)
-
-                    val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(cursor.getLong(1)))
-                    val lat = cursor.getDouble(2)
-                    val lon = cursor.getDouble(3)
-
-                    out.write("$timestamp,$lat,$lon,${res?.registrationNumber},${res?.make},${res?.colour}," +
-                            "${res?.taxStatus},${res?.taxDueDate ?: "N/A"}," +
-                            "${res?.motStatus},${res?.motExpiryDate ?: "N/A"}\n")
-                }
+        val file = File(cacheDir, "DVLA_Export.csv")
+        file.bufferedWriter().use { out ->
+            out.write("Time,Lat,Lon,Reg,Make,Tax\n")
+            while (cursor.moveToNext()) {
+                val json = cursor.getString(cursor.getColumnIndexOrThrow(DbContract.VehicleEntry.COLUMN_NAME_API_RESPONSE))
+                val res = gson.fromJson(json, VehicleDetailsResponse::class.java)
+                out.write("${cursor.getLong(1)},${cursor.getDouble(2)},${cursor.getDouble(3)},${res?.registrationNumber},${res?.make},${res?.taxStatus}\n")
             }
-
-            // 1. Trigger the Email
-            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/csv"
-                putExtra(Intent.EXTRA_EMAIL, arrayOf("steve@credulous.org"))
-                putExtra(Intent.EXTRA_SUBJECT, "Vehicle Check Data Export")
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(intent, "Send Export via..."))
-
-            // 2. Clear the Database
-            db.delete(DbContract.VehicleEntry.TABLE_NAME, null, null)
-
-            // 3. Update Preferences & UI
-            getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
-                .putLong("last_export_date", System.currentTimeMillis()).apply()
-
-            updateDatabaseStatus()
-            Toast.makeText(this, "Database cleared and export ready", Toast.LENGTH_SHORT).show()
-
-        } catch (e: Exception) {
-            Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
-        } finally {
-            cursor.close()
         }
+        cursor.close()
+        val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, "Export Data"))
     }
 }
